@@ -5,6 +5,7 @@ import {
 	decisionProviderIconKey,
 	defaultDecisionModel,
 	isDecisionProvider,
+	isGeminiDecisionProvider,
 	isOpenAIDecisionProvider,
 	listsDecisionModels,
 	selfHostedModelGroups,
@@ -57,6 +58,7 @@ describe("decision model provider helpers", () => {
 			},
 		} as Partial<ModelProvider>);
 	const typesafe = provider({ name: "typesafe" } as Partial<ModelProvider>);
+	const subq = provider({ name: "subq" } as Partial<ModelProvider>);
 	const openrouter = provider({ name: "openrouter" } as Partial<ModelProvider>);
 	const openai = provider({ name: "openai" } as Partial<ModelProvider>);
 	const cloudflare = provider({ name: "cloudflare" } as Partial<ModelProvider>);
@@ -64,21 +66,56 @@ describe("decision model provider helpers", () => {
 	const ollama = provider({ name: "ollama" } as Partial<ModelProvider>);
 	const azure = provider({ name: "azure" } as Partial<ModelProvider>);
 	const databricks = provider({ name: "databricks" } as Partial<ModelProvider>);
+	const baseten = provider({ name: "baseten" } as Partial<ModelProvider>);
 	const vllm = provider({ name: "vllm" } as Partial<ModelProvider>);
 	const sgl = provider({ name: "sgl" } as Partial<ModelProvider>);
+	const gemini = provider({ name: "gemini" } as Partial<ModelProvider>);
 	const laya = custom("Laya");
 	const clef = custom("cloudflare clev", "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef");
 	const clefFlash = custom("clef-flash", "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef-flash/");
 
 	test("offers only providers that answer decisions natively", () => {
-		for (const candidate of [typesafe, openrouter, openai, cloudflare, perplexity, ollama, azure, databricks, vllm, sgl, laya, clef])
+		for (const candidate of [
+			typesafe,
+			subq,
+			openrouter,
+			openai,
+			gemini,
+			cloudflare,
+			perplexity,
+			ollama,
+			azure,
+			databricks,
+			baseten,
+			vllm,
+			sgl,
+			laya,
+			clef,
+		])
 			expect(isDecisionProvider(candidate)).toBe(true);
+		// Baseten mixes decision deployments with chat models, so its picker lists only the decision ones.
+		expect(listsDecisionModels(baseten, "baseten")).toBe(true);
+		expect(defaultDecisionModel(baseten)).toBe("");
 		expect(isDecisionProvider(provider({ name: "anthropic" } as Partial<ModelProvider>))).toBe(false);
 		expect(
 			isDecisionProvider(
 				provider({ name: "my-anthropic", custom_provider_config: { base_provider_type: "anthropic" } } as Partial<ModelProvider>),
 			),
 		).toBe(false);
+	});
+
+	test("follows a custom provider's allowed_requests for decisions", () => {
+		const withAllowed = (base: string, allowed?: Record<string, boolean>) =>
+			provider({
+				name: `my-${base}`,
+				custom_provider_config: { base_provider_type: base, ...(allowed && { allowed_requests: allowed }) },
+			} as Partial<ModelProvider>);
+		for (const base of ["typesafe", "openai", "gemini"]) {
+			// No block at all allows every request, as the gateway reads it.
+			expect(isDecisionProvider(withAllowed(base))).toBe(true);
+			expect(isDecisionProvider(withAllowed(base, { decisions: true }))).toBe(true);
+			expect(isDecisionProvider(withAllowed(base, { chat_completion: true }))).toBe(false);
+		}
 	});
 
 	test("treats a custom OpenAI-based provider like OpenAI", () => {
@@ -91,6 +128,19 @@ describe("decision model provider helpers", () => {
 		// Only its listing says which decision models it serves, whatever it is named.
 		expect(defaultDecisionModel(customOpenAI("my-openai"))).toBe("");
 		expect(defaultDecisionModel(customOpenAI("laya-gateway"))).toBe("");
+	});
+
+	test("treats a custom Gemini-based provider like Gemini", () => {
+		const customGemini = (name: string) =>
+			provider({ name, custom_provider_config: { base_provider_type: "gemini" } } as Partial<ModelProvider>);
+		expect(isDecisionProvider(customGemini("my-gemini"))).toBe(true);
+		expect(isGeminiDecisionProvider(customGemini("my-gemini"))).toBe(true);
+		expect(isGeminiDecisionProvider(gemini)).toBe(true);
+		expect(isGeminiDecisionProvider(openai)).toBe(false);
+		expect(listsDecisionModels(customGemini("my-gemini"), "my-gemini")).toBe(true);
+		// Only its listing says which decision models it serves, whatever it is named.
+		expect(defaultDecisionModel(customGemini("my-gemini"))).toBe("");
+		expect(defaultDecisionModel(customGemini("laya-gateway"))).toBe("");
 	});
 
 	test("reads the Clef model from the provider's Cloudflare URL", () => {
@@ -109,8 +159,10 @@ describe("decision model provider helpers", () => {
 
 	test("starts each provider on its known model", () => {
 		expect(defaultDecisionModel(typesafe)).toBe("jev-latest");
+		expect(defaultDecisionModel(subq)).toBe("subq-snap-1.2");
 		expect(defaultDecisionModel(openrouter)).toBe("~typesafe/jev-latest");
 		expect(defaultDecisionModel(openai)).toBe("gpt-6-luna");
+		expect(defaultDecisionModel(gemini)).toBe("gemini-decision-1");
 		expect(defaultDecisionModel(cloudflare)).toBe("@cf/cloudflare/clef-flash");
 		expect(defaultDecisionModel(perplexity)).toBe("pplx-decider-latest");
 		// Only Ollama's listing says which System One models are pulled locally.
@@ -129,7 +181,7 @@ describe("decision model provider helpers", () => {
 	});
 
 	test("lists only decision models for providers whose catalog mixes in chat models", () => {
-		for (const candidate of [openai, openrouter, cloudflare, perplexity, ollama, azure, databricks, vllm, sgl])
+		for (const candidate of [openai, gemini, openrouter, cloudflare, perplexity, ollama, azure, databricks, vllm, sgl])
 			expect(listsDecisionModels(candidate, candidate.name)).toBe(true);
 		expect(
 			listsDecisionModels(
@@ -138,7 +190,8 @@ describe("decision model provider helpers", () => {
 			),
 		).toBe(true);
 		expect(listsDecisionModels(undefined, "openai")).toBe(true);
-		for (const candidate of [typesafe, laya, clef]) expect(listsDecisionModels(candidate, candidate.name)).toBe(false);
+		expect(listsDecisionModels(undefined, "gemini")).toBe(true);
+		for (const candidate of [typesafe, subq, laya, clef]) expect(listsDecisionModels(candidate, candidate.name)).toBe(false);
 	});
 
 	test("starts a self-hosted provider whose name says nothing on none", () => {
